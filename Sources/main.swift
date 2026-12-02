@@ -546,15 +546,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let deferredTitleStatus = "保存しました。名前は戻ってから付けます"
     private var statusItem: NSStatusItem?
     private var statusToggle: NSMenuItem?
-    private var callSettings = CallWatchSettings.off
     private var callWatch = CallWatch()
     private var callDetect: CallDetect?
-    private var autoStartedRecording = false
-    private var autoStartPending = false
     private var callStatusText: String?
     private var loggedCallDetail = ""
-    private var autoStartItem: NSMenuItem?
-    private var autoStopItem: NSMenuItem?
     private var callPanel: NSPanel?
     private var callPromptMessage: NSTextField?
     private var callPromptDetail: NSTextField?
@@ -677,13 +672,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 guard let self else { return }
                 self.running = running
                 self.seal.active = running
-                if running, self.autoStartPending {
-                    self.autoStartedRecording = true
-                    self.autoStartPending = false
-                } else if !running {
-                    self.autoStartedRecording = false
-                    self.autoStartPending = false
-                }
                 self.refreshStartButton()
                 self.recordings?.noteActivityChanged()
                 if !running {
@@ -763,7 +751,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshStartButton()
-        refreshCallMenu()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -806,16 +793,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let location = NSMenuItem(title: "保存先", action: #selector(showSaveLocationMenu(_:)), keyEquivalent: "")
         location.target = self
         appMenu.addItem(location)
-        appMenu.addItem(.separator())
-        let autoStart = NSMenuItem(title: "通話を検知したら録音を始める", action: #selector(toggleCallAutoStart(_:)), keyEquivalent: "")
-        autoStart.target = self
-        appMenu.addItem(autoStart)
-        let autoStop = NSMenuItem(title: "通話が終わったら録音を止める", action: #selector(toggleCallAutoStop(_:)), keyEquivalent: "")
-        autoStop.target = self
-        appMenu.addItem(autoStop)
-        autoStartItem = autoStart
-        autoStopItem = autoStop
-        refreshCallMenu()
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         let appItem = NSMenuItem()
@@ -887,9 +864,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if menuItem.action == #selector(toggleRecording(_:)) {
             return recordingControl().enabled
         }
-        if menuItem.action == #selector(toggleCallAutoStop(_:)) {
-            return callSettings.autoStart
-        }
         return true
     }
 
@@ -905,10 +879,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func startCallDetect() {
-        if let support = try? SessionsRoot.supportDirectory(create: true) {
-            callSettings = CallWatchSettings.load(from: CallWatchSettings.fileURL(in: support))
-        }
-        refreshCallMenu()
         let detect = CallDetect()
         detect.onObservation = { [weak self] observation in
             Task { @MainActor in
@@ -924,12 +894,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             now: Date(),
             teams: observation.teams,
             meet: observation.meet,
-            recording: running,
-            preparing: preparing,
-            naming: naming || presentingTitle,
-            resetting: resetting || askingReset,
-            autoStarted: autoStartedRecording,
-            settings: callSettings
+            recording: running
         )
         for effect in callWatch.tick(input) {
             switch effect {
@@ -937,18 +902,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 showCallPrompt(kind: kind, detail: observation.detail)
             case .dismissPrompt:
                 hideCallPrompt()
-            case .startRecording:
-                autoStartPending = true
-                Task {
-                    let started = await engine.start()
-                    if !started {
-                        autoStartPending = false
-                    }
-                }
-            case .stopRecording:
-                autoStartedRecording = false
-                autoStartPending = false
-                Task { await engine.stop() }
             }
         }
         noteCallDetail(observation.detail)
@@ -973,37 +926,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             setStatus("停止中")
             self.callStatusText = nil
         }
-    }
-
-    private func refreshCallMenu() {
-        autoStartItem?.state = callSettings.autoStart ? .on : .off
-        autoStopItem?.state = callSettings.autoStop ? .on : .off
-    }
-
-    private func saveCallSettings(_ settings: CallWatchSettings) -> Bool {
-        do {
-            let support = try SessionsRoot.supportDirectory(create: true)
-            try settings.save(to: CallWatchSettings.fileURL(in: support))
-            return true
-        } catch {
-            setStatus("通話の設定を置けません")
-            return false
-        }
-    }
-
-    @objc private func toggleCallAutoStart(_ sender: Any?) {
-        let next = callSettings.settingAutoStart(!callSettings.autoStart)
-        guard saveCallSettings(next) else { return }
-        callSettings = next
-        refreshCallMenu()
-    }
-
-    @objc private func toggleCallAutoStop(_ sender: Any?) {
-        guard callSettings.autoStart else { return }
-        let next = callSettings.settingAutoStop(!callSettings.autoStop)
-        guard saveCallSettings(next) else { return }
-        callSettings = next
-        refreshCallMenu()
     }
 
     private func showCallPrompt(kind: CallKind, detail: String) {

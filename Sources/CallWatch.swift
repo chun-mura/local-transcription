@@ -8,63 +8,6 @@ enum CallKind: Equatable {
 enum CallWatchEffect: Equatable {
     case showPrompt(CallKind)
     case dismissPrompt
-    case startRecording
-    case stopRecording
-}
-
-struct CallWatchSettings: Equatable {
-    var autoStart: Bool
-    var autoStop: Bool
-
-    static let off = CallWatchSettings(autoStart: false, autoStop: false)
-
-    static func fileURL(in support: URL) -> URL {
-        support.appendingPathComponent("call-watch.txt")
-    }
-
-    static func load(from url: URL) -> CallWatchSettings {
-        guard FileManager.default.fileExists(atPath: url.path) else { return .off }
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .off }
-        var autoStart = false
-        var autoStop = false
-        var sawKnown = false
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { return .off }
-            let key = parts[0].trimmingCharacters(in: .whitespaces)
-            let value = parts[1].trimmingCharacters(in: .whitespaces)
-            guard value == "0" || value == "1" else { return .off }
-            switch key {
-            case "auto-start":
-                autoStart = value == "1"
-                sawKnown = true
-            case "auto-stop":
-                autoStop = value == "1"
-                sawKnown = true
-            default:
-                return .off
-            }
-        }
-        guard sawKnown else { return .off }
-        if !autoStart { autoStop = false }
-        return CallWatchSettings(autoStart: autoStart, autoStop: autoStop)
-    }
-
-    func save(to url: URL) throws {
-        let text = "auto-start=\(autoStart ? "1" : "0")\nauto-stop=\(autoStop ? "1" : "0")\n"
-        try text.write(to: url, atomically: true, encoding: .utf8)
-    }
-
-    func settingAutoStart(_ on: Bool) -> CallWatchSettings {
-        CallWatchSettings(autoStart: on, autoStop: on && autoStop)
-    }
-
-    func settingAutoStop(_ on: Bool) -> CallWatchSettings {
-        guard autoStart else { return CallWatchSettings(autoStart: false, autoStop: false) }
-        return CallWatchSettings(autoStart: true, autoStop: on)
-    }
 }
 
 enum CallApps {
@@ -162,11 +105,6 @@ struct CallWatchInput: Equatable {
     var teams: Bool
     var meet: Bool
     var recording: Bool
-    var preparing: Bool
-    var naming: Bool
-    var resetting: Bool
-    var autoStarted: Bool
-    var settings: CallWatchSettings
 }
 
 struct CallWatch {
@@ -222,7 +160,7 @@ struct CallWatch {
                 return effects
             }
             guard input.now.timeIntervalSince(since) >= Self.release else { return [] }
-            return finish(prompt: prompt, input: input)
+            return finish(prompt: prompt)
         }
     }
 
@@ -239,24 +177,14 @@ struct CallWatch {
             phase = .active(kind: kind, offered: true, prompt: false)
             return []
         }
-        let blocked = input.preparing || input.naming || input.resetting
-        if input.settings.autoStart {
-            phase = .active(kind: kind, offered: true, prompt: false)
-            if blocked { return [] }
-            return [.startRecording]
-        }
         phase = .active(kind: kind, offered: true, prompt: true)
         return [.showPrompt(kind)]
     }
 
-    private mutating func finish(prompt: Bool, input: CallWatchInput) -> [CallWatchEffect] {
+    private mutating func finish(prompt: Bool) -> [CallWatchEffect] {
         phase = .idle
-        var effects: [CallWatchEffect] = []
-        if prompt { effects.append(.dismissPrompt) }
-        if input.settings.autoStop, input.autoStarted, input.recording {
-            effects.append(.stopRecording)
-        }
-        return effects
+        if prompt { return [.dismissPrompt] }
+        return []
     }
 
     private mutating func clearPrompt() {

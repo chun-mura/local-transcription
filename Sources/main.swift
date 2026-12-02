@@ -98,6 +98,9 @@ actor Engine {
     private var limitTask: Task<Void, Never>?
     private var captions: CaptionWatch?
     private var askedAccessibility = false
+    private var recoveringCapture = false
+    private var captureInterruptedAgain = false
+    private var captureInterruptions: [ContinuousClock.Instant] = []
 
     init(hooks: UIHooks, words: FrequentWordsStore) {
         self.hooks = hooks
@@ -242,6 +245,7 @@ actor Engine {
         }
 
         active = true
+        captureInterruptions.removeAll()
         hooks.path(store.directory.path)
         hooks.running(true)
         startCaptions()
@@ -291,8 +295,68 @@ actor Engine {
             router.ingest(speaker, buffer, at: time, duration: duration)
         }
         capture.onStopped = { message in
-            Task { await self.unexpectedStop(message) }
+            Task { await self.recoverCapture(message) }
         }
+    }
+
+    private func recoverCapture(_ message: String) async {
+        guard active else { return }
+        if recoveringCapture {
+            captureInterruptedAgain = true
+            return
+        }
+        recoveringCapture = true
+        defer { recoveringCapture = false }
+
+        let token = generation
+        let now = ContinuousClock().now
+        captureInterruptions.removeAll { $0.duration(to: now) > .seconds(30) }
+        captureInterruptions.append(now)
+        if captureInterruptions.count > 3 {
+            fputs("\(message)。再開を打ち切ります\n", stderr)
+            await unexpectedStop(message)
+            return
+        }
+
+        fputs("\(message)。取り込みを再開します\n", stderr)
+        hooks.status("マイクが切り替わったため、取り込みを再開しています")
+        guard let format = sessionFormat else {
+            await unexpectedStop(message)
+            return
+        }
+
+        var failure = message
+        for attempt in 0..<3 {
+            guard active, generation == token, !rotating else { return }
+            let pause: Duration = attempt == 0 ? .milliseconds(300) : .milliseconds(400)
+            try? await Task.sleep(for: pause)
+            guard active, generation == token, !rotating else { return }
+            captureInterruptedAgain = false
+            do {
+                try await beginCapture(format)
+            } catch {
+                guard active, generation == token, !rotating else { return }
+                failure = "音の取り込みが止まりました。\(error.localizedDescription)"
+                fputs("音の取り込みの再開に失敗しました: \(error)\n", stderr)
+                continue
+            }
+            guard active, generation == token, !rotating else {
+                if !active, !rotating {
+                    await capture.stop()
+                }
+                return
+            }
+            if captureInterruptedAgain {
+                failure = message
+                fputs("再開直後に取り込みが止まりました\n", stderr)
+                continue
+            }
+            fputs("音の取り込みを再開しました\n", stderr)
+            hooks.status(runningStatus())
+            return
+        }
+        guard active, generation == token, !rotating else { return }
+        await unexpectedStop(failure)
     }
 
     private func unexpectedStop(_ message: String) async {
@@ -337,6 +401,8 @@ actor Engine {
     private func teardown(updateUI: Bool = true, discard: Bool = false) async -> URL? {
         let directory = store?.directory
         active = false
+        captureInterruptions.removeAll()
+        captureInterruptedAgain = false
         limitTask?.cancel()
         await capture.stop()
         await system?.finish()

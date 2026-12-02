@@ -550,9 +550,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var callDetect: CallDetect?
     private var callStatusText: String?
     private var loggedCallDetail = ""
+    private enum CallPromptMode {
+        case start
+        case stop
+    }
+
     private var callPanel: NSPanel?
     private var callPromptMessage: NSTextField?
     private var callPromptDetail: NSTextField?
+    private var callPromptAccept: NSButton?
+    private var callPromptDecline: NSButton?
+    private var callPromptMode: CallPromptMode = .start
     private var callPromptVisible = false
 
     override init() {
@@ -894,12 +902,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             now: Date(),
             teams: observation.teams,
             meet: observation.meet,
+            meetMic: observation.meetMic,
             recording: running
         )
         for effect in callWatch.tick(input) {
             switch effect {
             case .showPrompt(let kind):
                 showCallPrompt(kind: kind, detail: observation.detail)
+            case .showStopPrompt(let kind):
+                showStopPrompt(kind: kind, detail: observation.detail)
             case .dismissPrompt:
                 hideCallPrompt()
             }
@@ -930,8 +941,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func showCallPrompt(kind: CallKind, detail: String) {
         let panel = callPanel ?? makeCallPanel()
+        callPromptMode = .start
         callPromptMessage?.stringValue = kind == .teams ? "Teams の通話を検知しました" : "Meet の通話を検知しました"
         callPromptDetail?.stringValue = detail
+        callPromptAccept?.title = "録音する"
+        callPromptAccept?.frame = NSRect(x: 20, y: 16, width: 110, height: 28)
+        callPromptDecline?.title = "今はしない"
+        callPromptDecline?.frame = NSRect(x: 140, y: 16, width: 110, height: 28)
+        placeCallPrompt(panel)
+    }
+
+    private func showStopPrompt(kind: CallKind, detail: String) {
+        let panel = callPanel ?? makeCallPanel()
+        callPromptMode = .stop
+        callPromptMessage?.stringValue = kind == .teams ? "Teams の通話が終わりました" : "Meet の通話が終わりました"
+        callPromptDetail?.stringValue = detail
+        callPromptAccept?.title = "録音を止める"
+        callPromptAccept?.frame = NSRect(x: 20, y: 16, width: 120, height: 28)
+        callPromptDecline?.title = "続ける"
+        callPromptDecline?.frame = NSRect(x: 150, y: 16, width: 90, height: 28)
+        placeCallPrompt(panel)
+    }
+
+    private func placeCallPrompt(_ panel: NSPanel) {
         if let screen = panel.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
             let size = panel.frame.size
@@ -979,12 +1011,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.contentView?.addSubview(skip)
         callPromptMessage = message
         callPromptDetail = detail
+        callPromptAccept = record
+        callPromptDecline = skip
         callPanel = panel
         return panel
     }
 
     @objc private func acceptCallPrompt(_ sender: Any?) {
-        guard !naming, !resetting, !askingReset, !preparing, !running else { return }
+        guard !naming, !resetting, !askingReset, !preparing else { return }
+        if callPromptMode == .stop {
+            guard running else { return }
+            hideCallPrompt()
+            callWatch.notePromptClosed()
+            pressStart()
+            return
+        }
+        guard !running else { return }
         hideCallPrompt()
         callWatch.notePromptClosed()
         pressStart()

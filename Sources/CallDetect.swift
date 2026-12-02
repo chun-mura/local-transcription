@@ -7,9 +7,10 @@ import Foundation
 struct CallObservation: Equatable, Sendable {
     var teams: Bool
     var meet: Bool
+    var meetMic: Bool
     var detail: String
 
-    static let none = CallObservation(teams: false, meet: false, detail: "")
+    static let none = CallObservation(teams: false, meet: false, meetMic: false, detail: "")
 }
 
 final class CallDetect: @unchecked Sendable {
@@ -65,6 +66,7 @@ final class CallDetect: @unchecked Sendable {
         return CallObservation(
             teams: teams,
             meet: meet,
+            meetMic: browserMic,
             detail: detail(inputs: inputs, titles: titles, documents: documents, looked: looked)
         )
     }

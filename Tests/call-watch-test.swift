@@ -11,6 +11,10 @@ enum CallWatchTest {
         doesNotAskAgainForTheSameCall()
         asksAgainOnTheNextCall()
         hidesPromptWhileRecording()
+        asksToStopWhenRecordingStartsDuringTheCall()
+        recordingDuringTheHoldOwnsTheCall()
+        shortGapDoesNotAskToStop()
+        meetStaysUntilTheBrowserReleasesTheMic()
         matchesMeetWindows()
         matchesCallApps()
         fputs("ok\n", stderr)
@@ -80,6 +84,48 @@ private func hidesPromptWhileRecording() {
     expect(watch.tick(sample(at: 6, teams: true, recording: true)), [.dismissPrompt])
 }
 
+private func asksToStopWhenRecordingStartsDuringTheCall() {
+    var watch = CallWatch()
+    _ = watch.tick(sample(at: 0, teams: true))
+    expect(watch.tick(sample(at: 4, teams: true)), [.showPrompt(.teams)])
+    expect(watch.tick(sample(at: 6, teams: true, recording: true)), [.dismissPrompt])
+    expect(watch.tick(sample(at: 8, teams: false, recording: true)), [])
+    expect(watch.tick(sample(at: 38, teams: false, recording: true)), [.showStopPrompt(.teams)])
+    expect(watch.tick(sample(at: 40, teams: false, recording: true)), [])
+}
+
+private func recordingDuringTheHoldOwnsTheCall() {
+    var watch = CallWatch()
+    expect(watch.tick(sample(at: 0, teams: true)), [])
+    expect(watch.tick(sample(at: 2, teams: true, recording: true)), [])
+    expect(watch.tick(sample(at: 4, teams: true, recording: true)), [])
+    expect(watch.tick(sample(at: 6, teams: false, recording: true)), [])
+    expect(watch.tick(sample(at: 36, teams: false, recording: true)), [.showStopPrompt(.teams)])
+}
+
+private func shortGapDoesNotAskToStop() {
+    var watch = CallWatch()
+    _ = watch.tick(sample(at: 0, teams: true))
+    _ = watch.tick(sample(at: 4, teams: true))
+    expect(watch.tick(sample(at: 6, teams: true, recording: true)), [.dismissPrompt])
+    expect(watch.tick(sample(at: 8, teams: false, recording: true)), [])
+    expect(watch.tick(sample(at: 20, teams: true, recording: true)), [])
+    expect(watch.tick(sample(at: 24, teams: false, recording: true)), [])
+    expect(watch.tick(sample(at: 50, teams: false, recording: true)), [])
+    expect(watch.tick(sample(at: 54, teams: false, recording: true)), [.showStopPrompt(.teams)])
+}
+
+private func meetStaysUntilTheBrowserReleasesTheMic() {
+    var watch = CallWatch()
+    _ = watch.tick(sample(at: 0, meet: true, meetMic: true))
+    expect(watch.tick(sample(at: 4, meet: true, meetMic: true)), [.showPrompt(.meet)])
+    expect(watch.tick(sample(at: 6, meet: false, meetMic: true, recording: true)), [.dismissPrompt])
+    expect(watch.tick(sample(at: 20, meet: false, meetMic: true, recording: true)), [])
+    expect(watch.tick(sample(at: 22, meet: false, meetMic: false, recording: true)), [])
+    expect(watch.tick(sample(at: 50, meet: false, meetMic: false, recording: true)), [])
+    expect(watch.tick(sample(at: 52, meet: false, meetMic: false, recording: true)), [.showStopPrompt(.meet)])
+}
+
 private func matchesMeetWindows() {
     expect(MeetWindow.isLiveCall(title: "Meet – 定例"), true)
     expect(MeetWindow.isLiveCall(title: "Meet - weekly"), true)
@@ -114,12 +160,14 @@ private func sample(
     at seconds: TimeInterval,
     teams: Bool = false,
     meet: Bool = false,
+    meetMic: Bool = false,
     recording: Bool = false
 ) -> CallWatchInput {
     CallWatchInput(
         now: Date(timeIntervalSince1970: seconds),
         teams: teams,
         meet: meet,
+        meetMic: meetMic,
         recording: recording
     )
 }

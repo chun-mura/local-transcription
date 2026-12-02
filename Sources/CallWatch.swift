@@ -8,6 +8,7 @@ enum CallKind: Equatable {
 enum CallWatchEffect: Equatable {
     case showPrompt(CallKind)
     case dismissPrompt
+    case showStopPrompt(CallKind)
 }
 
 enum CallApps {
@@ -104,6 +105,7 @@ struct CallWatchInput: Equatable {
     var now: Date
     var teams: Bool
     var meet: Bool
+    var meetMic: Bool
     var recording: Bool
 }
 
@@ -119,30 +121,42 @@ struct CallWatch {
     }
 
     private var phase: Phase = .idle
+    private var wasRecording = false
+    private var ownsRecording = false
+    private var stopPrompt = false
 
     mutating func tick(_ input: CallWatchInput) -> [CallWatchEffect] {
+        var effects: [CallWatchEffect] = []
+        if stopPrompt, !input.recording {
+            stopPrompt = false
+            effects.append(.dismissPrompt)
+        }
         switch phase {
         case .idle:
-            if let kind = liveKind(previous: nil, teams: input.teams, meet: input.meet) {
-                phase = .holding(since: input.now, kind: kind)
-            }
-            return []
+            guard let kind = liveKind(previous: nil, input: input) else { return effects }
+            phase = .holding(since: input.now, kind: kind)
+            wasRecording = input.recording
+            ownsRecording = false
+            return effects
         case .holding(let since, let kind):
-            guard let current = liveKind(previous: kind, teams: input.teams, meet: input.meet) else {
+            noteRecording(input.recording)
+            guard let current = liveKind(previous: kind, input: input) else {
                 phase = .idle
-                return []
+                ownsRecording = false
+                return effects
             }
             guard input.now.timeIntervalSince(since) >= Self.hold else {
                 phase = .holding(since: since, kind: current)
-                return []
+                return effects
             }
-            return begin(kind: current, input: input)
+            effects.append(contentsOf: begin(kind: current, input: input))
+            return effects
         case .active(let kind, let offered, var prompt):
-            guard let current = liveKind(previous: kind, teams: input.teams, meet: input.meet) else {
+            noteRecording(input.recording)
+            guard let current = liveKind(previous: kind, input: input) else {
                 phase = .ending(since: input.now, kind: kind, offered: offered, prompt: prompt)
-                return []
+                return effects
             }
-            var effects: [CallWatchEffect] = []
             if prompt, input.recording {
                 prompt = false
                 effects.append(.dismissPrompt)
@@ -150,8 +164,8 @@ struct CallWatch {
             phase = .active(kind: current, offered: offered, prompt: prompt)
             return effects
         case .ending(let since, let kind, let offered, var prompt):
-            if let current = liveKind(previous: kind, teams: input.teams, meet: input.meet) {
-                var effects: [CallWatchEffect] = []
+            noteRecording(input.recording)
+            if let current = liveKind(previous: kind, input: input) {
                 if prompt, input.recording {
                     prompt = false
                     effects.append(.dismissPrompt)
@@ -159,32 +173,55 @@ struct CallWatch {
                 phase = .active(kind: current, offered: offered, prompt: prompt)
                 return effects
             }
-            guard input.now.timeIntervalSince(since) >= Self.release else { return [] }
-            return finish(prompt: prompt)
+            guard input.now.timeIntervalSince(since) >= Self.release else { return effects }
+            effects.append(contentsOf: finish(prompt: prompt, kind: kind, recording: input.recording))
+            return effects
         }
     }
 
     mutating func decline() {
+        stopPrompt = false
         clearPrompt()
     }
 
     mutating func notePromptClosed() {
+        stopPrompt = false
         clearPrompt()
     }
 
-    private mutating func begin(kind: CallKind, input: CallWatchInput) -> [CallWatchEffect] {
-        if input.recording {
-            phase = .active(kind: kind, offered: true, prompt: false)
-            return []
+    private mutating func noteRecording(_ recording: Bool) {
+        if recording, !wasRecording {
+            ownsRecording = true
         }
-        phase = .active(kind: kind, offered: true, prompt: true)
-        return [.showPrompt(kind)]
+        wasRecording = recording
     }
 
-    private mutating func finish(prompt: Bool) -> [CallWatchEffect] {
+    private mutating func begin(kind: CallKind, input: CallWatchInput) -> [CallWatchEffect] {
+        var effects: [CallWatchEffect] = []
+        if stopPrompt {
+            stopPrompt = false
+            effects.append(.dismissPrompt)
+        }
+        if input.recording {
+            phase = .active(kind: kind, offered: true, prompt: false)
+            return effects
+        }
+        phase = .active(kind: kind, offered: true, prompt: true)
+        effects.append(.showPrompt(kind))
+        return effects
+    }
+
+    private mutating func finish(prompt: Bool, kind: CallKind, recording: Bool) -> [CallWatchEffect] {
+        let owns = ownsRecording
         phase = .idle
-        if prompt { return [.dismissPrompt] }
-        return []
+        ownsRecording = false
+        var effects: [CallWatchEffect] = []
+        if prompt { effects.append(.dismissPrompt) }
+        if owns, recording {
+            stopPrompt = true
+            effects.append(.showStopPrompt(kind))
+        }
+        return effects
     }
 
     private mutating func clearPrompt() {
@@ -198,19 +235,19 @@ struct CallWatch {
         }
     }
 
-    private func liveKind(previous: CallKind?, teams: Bool, meet: Bool) -> CallKind? {
+    private func liveKind(previous: CallKind?, input: CallWatchInput) -> CallKind? {
         if let previous {
             switch previous {
-            case .teams where teams:
+            case .teams where input.teams:
                 return .teams
-            case .meet where meet:
+            case .meet where input.meetMic:
                 return .meet
             default:
                 break
             }
         }
-        if teams { return .teams }
-        if meet { return .meet }
+        if input.teams { return .teams }
+        if input.meet { return .meet }
         return nil
     }
 }
